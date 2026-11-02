@@ -55,12 +55,15 @@ def read_credential(now, force=False, allow_ui=False):
         try:
             record = read_record(account, allow_ui)
         except AuthError as error:
-            blocked = error.code
+            blocked = blocked or error.code
             continue
         credential = (record or {}).get('claudeAiOauth', {})
         if isinstance(credential, dict) and credential:
             candidates.append((account, credential))
-    if not candidates: return {'error': blocked or 'no_authorized_credential'}
+    # An unreadable record may be the latest login. Never use or renew a
+    # different account while its identity/freshness cannot be established.
+    if blocked: return {'error': blocked}
+    if not candidates: return {'error': 'no_authorized_credential'}
     team = [(a,c) for a,c in candidates if c.get('subscriptionType') == 'team']
     if not team: return {'error': 'team_account_required'}
     usable = [(a,c) for a,c in team if isinstance(c.get('accessToken'), str) and c['accessToken']

@@ -31,12 +31,30 @@ class UsageTests(unittest.TestCase):
         with patch.object(usage,'read_keychain',return_value=None) as reader:
             usage.read_credential(100,allow_ui=True)
             self.assertTrue(all(call.kwargs.get('allow_ui') is True for call in reader.call_args_list))
-    def test_blocked_old_account_does_not_hide_a_readable_new_login(self):
-        def read(account,allow_ui=False):
-            if account=='owner':raise usage.AuthError('keychain_interaction_required')
-            return {'claudeAiOauth':{'accessToken':'fixture-new','expiresAt':1000000,'subscriptionType':'team'}}
-        with patch.object(usage.getpass,'getuser',return_value='owner'),patch.object(usage,'read_keychain',side_effect=read):
-            self.assertEqual(usage.read_credential(100)['accessToken'],'fixture-new')
+    def test_blocked_account_never_falls_back_to_a_different_login(self):
+        for expires_at in [1, 1000000]:
+            for blocked_account in ['owner', 'unknown']:
+                with self.subTest(expires_at=expires_at, blocked_account=blocked_account):
+                    def read(account,allow_ui=False):
+                        if account==blocked_account:raise usage.AuthError('keychain_interaction_required')
+                        return {'claudeAiOauth':{'accessToken':'fixture-legacy','refreshToken':'fixture-refresh','expiresAt':expires_at,'subscriptionType':'team'}}
+                    with patch.object(usage.getpass,'getuser',return_value='owner'),patch.object(usage,'read_keychain',side_effect=read),patch.object(usage,'renew',side_effect=usage.AuthError('sign_in_required','invalid_grant')) as renew:
+                        self.assertEqual(usage.read_credential(100),{'error':'keychain_interaction_required'})
+                        renew.assert_not_called()
+    def test_absent_account_still_allows_legacy_login(self):
+        record={'claudeAiOauth':{'accessToken':'fixture-legacy','expiresAt':1000000,'subscriptionType':'team'}}
+        with patch.object(usage.getpass,'getuser',return_value='owner'),patch.object(usage,'read_keychain',side_effect=[None,record]):
+            self.assertEqual(usage.read_credential(100)['accessToken'],'fixture-legacy')
+    def test_unreadable_record_is_distinct_from_wrong_subscription(self):
+        with patch.object(usage,'read_keychain',side_effect=[usage.AuthError('keychain_unavailable'),{'claudeAiOauth':{'subscriptionType':'pro'}}]):
+            self.assertEqual(usage.read_credential(100),{'error':'keychain_unavailable'})
+    def test_blocked_record_stops_usage_and_refresh_before_network(self):
+        record={'claudeAiOauth':{'accessToken':'fixture-legacy','refreshToken':'fixture-refresh','expiresAt':1,'subscriptionType':'team'}}
+        for allow_ui in [False, True]:
+            with self.subTest(allow_ui=allow_ui),patch.object(usage.getpass,'getuser',return_value='owner'),patch.object(usage,'read_keychain',side_effect=[usage.AuthError('keychain_interaction_required'),record]) as reader,patch.object(usage,'renew') as renew,patch.object(usage.urllib.request,'build_opener') as network:
+                self.assertEqual(usage.read_usage(allow_ui=allow_ui),{'error':'keychain_interaction_required'})
+                self.assertTrue(all(call.kwargs['allow_ui'] is allow_ui for call in reader.call_args_list))
+                renew.assert_not_called();network.assert_not_called()
     def test_reset_fraction_and_timezone(self):
         for fraction in ['1','12','1234','123456','123456789']:
             result=usage.allowance({'seven_day':{'utilization':82,'resets_at':'2030-01-02T00:00:00.'+fraction+'+00:00'}},1893456000)
