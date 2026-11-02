@@ -2,8 +2,21 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {userInfo} from 'node:os';
 import {EventEmitter} from 'node:events';
-import {createClaudeLogin} from '../claude-login.mjs';
+import {createClaudeLogin,credentialSandboxProfile} from '../claude-login.mjs';
 function fakeChild(){const child=new EventEmitter();child.stdout={resume(){}};child.stderr={resume(){}};child.kill=()=>{child.killed=true;};return child;}
+test('companion login isolates both config and Keychain namespace and blocks plaintext fallback before launch',()=>{
+ let call;const directory='/private/runtime/claude-auth',child=fakeChild();
+ const login=createClaudeLogin({executable:'/fake/claude',configDir:directory,prepareProfile:dir=>dir,spawnProcess:(...args)=>{call=args;return child;}});
+ assert.equal(login.start().state,'signing_in');
+ assert.equal(call[0],'/usr/bin/sandbox-exec');
+ assert.deepEqual(call[1],['-p',credentialSandboxProfile(directory),'/fake/claude','auth','login','--claudeai']);
+ assert.equal(call[2].env.CLAUDE_CONFIG_DIR,directory);assert.equal(call[2].env.CLAUDE_SECURESTORAGE_CONFIG_DIR,directory);
+ assert.equal(call[2].env.USER,userInfo().username);assert.deepEqual(call[2].stdio,['ignore','pipe','pipe']);login.stop();
+});
+test('profile preparation failure cannot start login or change selected credentials',()=>{
+ let calls=0;const login=createClaudeLogin({executable:'/fake/claude',configDir:'/private/runtime/claude-auth',prepareProfile:()=>{throw new Error('private error');},spawnProcess:()=>{calls++;return fakeChild();}});
+ assert.deepEqual(login.start(),{available:true,state:'failed'});assert.equal(calls,0);login.stop();
+});
 test('login delegates only the subscription auth command and ignores output',()=>{
   let call;const child=fakeChild();const login=createClaudeLogin({executable:'/fake/claude',cwd:'/private/runtime',spawnProcess:(...args)=>{call=args;return child;}});
   assert.equal(login.start().state,'signing_in');

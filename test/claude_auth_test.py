@@ -1,6 +1,9 @@
 import contextlib
 import importlib.util
 import io
+import hashlib
+import os
+import unicodedata
 import json
 from pathlib import Path
 import sys
@@ -30,6 +33,36 @@ class AuthTests(unittest.TestCase):
         self.document={'claudeAiOauth':self.token,'unrelated':{'keep':True}}
         self.response={'access_token':'new-fixture','refresh_token':'rotated-fixture','expires_in':3600,'scope':'user:profile user:inference'}
         self.writes=[]
+    def test_companion_profile_uses_cli_namespace_without_global_fallback(self):
+        with patch.dict(os.environ,{},clear=True):
+            self.assertEqual(auth.keychain_service(),'Claude Code-credentials')
+            self.assertEqual(auth.credential_directory(),Path.home()/'.claude')
+        directory='/private/fixture/cafe\u0301'
+        with patch.dict(os.environ,{'KEYPAD_CLAUDE_CONFIG_DIR':directory},clear=True):
+            suffix=hashlib.sha256(unicodedata.normalize('NFC',directory).encode()).hexdigest()[:8]
+            self.assertEqual(auth.profile_login_service(),'Claude Code-credentials-'+suffix)
+            self.assertEqual(auth.keychain_service(),'Keypad Companion-Claude-credentials-'+suffix)
+            self.assertEqual(auth.credential_directory(),Path(directory))
+    def test_explicit_profile_connection_imports_only_the_independent_oauth_login(self):
+        with patch.dict(os.environ,{'KEYPAD_CLAUDE_CONFIG_DIR':'/private/fixture/companion'}),patch.object(auth,'read_keychain',return_value=self.document) as read,patch.object(auth,'save_profile_keychain') as save,patch.object(auth,'refresh_lock',unlocked):
+            auth.connect_profile('owner')
+            read.assert_called_once_with('owner',allow_ui=True,service=auth.profile_login_service())
+            save.assert_called_once_with('owner',{'claudeAiOauth':self.token})
+    def test_profile_connection_rejects_wrong_plan_before_writing(self):
+        with patch.dict(os.environ,{'KEYPAD_CLAUDE_CONFIG_DIR':'/private/fixture/companion'}),patch.object(auth,'read_keychain',return_value={'claudeAiOauth':{**self.token,'subscriptionType':'pro'}}),patch.object(auth,'save_profile_keychain') as save:
+            with self.assertRaisesRegex(auth.AuthError,'team_account_required'):auth.connect_profile('owner')
+            save.assert_not_called()
+    def test_connection_without_profile_never_reads_the_shared_credential(self):
+        with patch.dict(os.environ,{},clear=True),patch.object(auth,'read_keychain') as read,patch.object(auth,'save_profile_keychain') as save:
+            with self.assertRaisesRegex(auth.AuthError,'no_authorized_credential'):auth.connect_profile('owner')
+            read.assert_not_called();save.assert_not_called()
+    def test_companion_refresh_locks_never_use_the_default_cli_directory(self):
+        with tempfile.TemporaryDirectory() as root:
+            folder=Path(root)/'companion';folder.mkdir()
+            with patch.dict(os.environ,{'KEYPAD_CLAUDE_CONFIG_DIR':str(folder)}):
+                with auth.refresh_lock() as healthy:
+                    self.assertTrue(healthy());self.assertTrue((folder/'.oauth_refresh.lock').exists())
+                self.assertFalse((folder/'.oauth_refresh.lock').exists())
     def renew(self, response=None, read=None, **options):
         return auth.renew('owner',self.token,read or (lambda _:self.document),Opener(response or self.response),lambda:100,write=lambda a,d:self.writes.append((a,d)),lock=unlocked,**options)
     def test_native_policy_is_process_local_and_background_fails_closed(self):

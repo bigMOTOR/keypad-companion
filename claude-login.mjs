@@ -1,5 +1,5 @@
 import {spawn} from 'node:child_process';
-import {accessSync,constants} from 'node:fs';
+import {accessSync,constants,mkdirSync,realpathSync} from 'node:fs';
 import {homedir,userInfo} from 'node:os';
 import {join} from 'node:path';
 
@@ -10,7 +10,14 @@ export function findClaudeExecutable(){
   return null;
 }
 
-export function createClaudeLogin({executable=findClaudeExecutable(),cwd,spawnProcess=spawn,onSuccess=async()=>{},timeoutMs=600000}){
+export function credentialSandboxProfile(configDir){
+  const escaped=configDir.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
+  // The official macOS CLI can fall back to .credentials.json on Keychain
+  // failure. Deny that file and atomic-write siblings before auth starts.
+  return `(version 1)(allow default)(deny file-write* (regex ${JSON.stringify('^'+escaped+'/\\.credentials[^/]*(/.*)?$')}))`;
+}
+
+export function createClaudeLogin({executable=findClaudeExecutable(),cwd,configDir,prepareProfile=dir=>{mkdirSync(dir,{recursive:true,mode:0o700});const canonical=realpathSync(dir).normalize('NFC');if(canonical!==dir)throw new Error('Invalid credential profile');return canonical;},spawnProcess=spawn,onSuccess=async()=>{},timeoutMs=600000}){
   let child=null,timeout=null,stopped=false,state=executable?'idle':'unavailable';
   const view=()=>({available:!!executable,state});
   const start=()=>{
@@ -19,8 +26,11 @@ export function createClaudeLogin({executable=findClaudeExecutable(),cwd,spawnPr
     state='signing_in';
     let current;
     try{
-      current=spawnProcess(executable,['auth','login','--claudeai'],{
-        cwd,env:{HOME:homedir(),USER:userInfo().username,LOGNAME:userInfo().username,PATH:'/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin',TERM:'dumb'},
+      const directory=configDir?prepareProfile(configDir):null;
+      const env={HOME:homedir(),USER:userInfo().username,LOGNAME:userInfo().username,PATH:'/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin',TERM:'dumb',...(directory?{CLAUDE_CONFIG_DIR:directory,CLAUDE_SECURESTORAGE_CONFIG_DIR:directory}:{})};
+      const args=['auth','login','--claudeai'];
+      current=spawnProcess(directory?'/usr/bin/sandbox-exec':executable,directory?['-p',credentialSandboxProfile(directory),executable,...args]:args,{
+        cwd,env,
         stdio:['ignore','pipe','pipe']
       });
       child=current;

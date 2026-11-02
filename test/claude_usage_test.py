@@ -1,5 +1,6 @@
 import importlib.util
 import json
+import os
 import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parents[1]))
@@ -11,6 +12,10 @@ usage = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(usage)
 
 class UsageTests(unittest.TestCase):
+    def test_isolated_login_never_uses_legacy_unknown_account(self):
+        with patch.dict(os.environ,{'KEYPAD_CLAUDE_CONFIG_DIR':'/private/fixture/companion'}),patch.object(usage.getpass,'getuser',return_value='owner'),patch.object(usage,'read_keychain',return_value=None) as reader,patch.object(usage,'renew') as renew:
+            self.assertEqual(usage.read_credential(100),{'error':'no_authorized_credential'})
+            reader.assert_called_once_with('owner',allow_ui=False);renew.assert_not_called()
     def test_new_login_fallback_and_exact_accounts(self):
         records={'owner':{'accessToken':'fixture-old','expiresAt':1,'subscriptionType':'team'},'unknown':{'accessToken':'fixture-new','expiresAt':200000,'subscriptionType':'team'}}
         calls=[]

@@ -8,11 +8,12 @@ No credentials are logged, returned or written to files. The parent receives all
 """
 import datetime
 import signal
-from claude_auth import AuthError, renew, read_keychain
+from claude_auth import AuthError, renew, read_keychain, connect_profile
 import json
 import getpass
 import re
 import math
+import os
 import sys
 import time
 import urllib.error
@@ -51,7 +52,8 @@ def read_record(account, allow_ui=False):
 def read_credential(now, force=False, allow_ui=False):
     candidates = []
     blocked = None
-    for account in dict.fromkeys([getpass.getuser(), 'unknown']):
+    accounts = [getpass.getuser()] if os.environ.get('KEYPAD_CLAUDE_CONFIG_DIR') else [getpass.getuser(), 'unknown']
+    for account in dict.fromkeys(accounts):
         try:
             record = read_record(account, allow_ui)
         except AuthError as error:
@@ -122,7 +124,11 @@ def usage_error(error):
 if __name__ == '__main__':
     signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(SystemExit(0)))
     try:
-        result = read_usage(allow_ui=sys.argv[1:] == ['--allow-keychain-ui'])
+        if sys.argv[1:] == ['--connect-profile']:
+            connect_profile(getpass.getuser())
+            result = {'connected': True}
+        else:
+            result = read_usage(allow_ui=sys.argv[1:] == ['--allow-keychain-ui'])
     except AuthError as e:
         result = {'error': e.code}
     except urllib.error.HTTPError as e:

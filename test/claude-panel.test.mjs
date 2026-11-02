@@ -27,6 +27,6 @@ test('panel does not display cached limits when authorization is rejected',()=>{
 test('blocked Keychain requests local access and preserves recent quota as stale',()=>{
  const now=Date.now(),ui=panel(),quota={remaining:18,resetsAt:Math.floor(now/1000)+3600,updatedAt:new Date(now).toISOString()};
  const node=ui.show(claudeUsageView({enabled:true,status:{state:'keychain_interaction_required'},quota,now}));
- assert.match(node.textContent,/Останній відомий залишок: 18%.*дані застаріли.*доступ до Keychain.*Оновити ліміти/);
+ assert.match(node.textContent,/Останній відомий залишок: 18%.*дані застаріли.*доступ до Keychain.*Увійти для Keypad Companion/);
  assert.doesNotMatch(node.textContent,/повторний вхід/);assert.equal(node.style.color,'#ffe5a7');
 });

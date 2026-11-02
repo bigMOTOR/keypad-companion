@@ -9,7 +9,7 @@ import {createLogitechAutoRestart,requestRestartSafety,captureRestartDiagnostic}
 import {createClaudeLogin} from './claude-login.mjs';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
-import {readFileSync,writeFileSync,renameSync,mkdirSync,rmSync} from 'node:fs';
+import {readFileSync,writeFileSync,renameSync,mkdirSync,rmSync,realpathSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
 import {join} from 'node:path';
 import {homedir} from 'node:os';
@@ -29,7 +29,9 @@ try{const state=JSON.parse(readFileSync(dataFile('override.json'),'utf8'));pause
 const saveOverride=()=>atomic('override.json',{pauseUntil,manualDimUntil});
 let status={mode:'starting',mac:null,keypad:null,target:null,error:null};
 const caffeineMinutes=()=>{try{return validateCaffeineMinutes(JSON.parse(readFileSync(dataFile('caffeine-settings.json'),'utf8')).durationMinutes);}catch{return defaultCaffeineMinutes;}};
-const claudeEnabled=()=>{try{return JSON.parse(readFileSync(dataFile('ai-settings.json'),'utf8')).claudeEnabled===true;}catch{return false;}};
+const claudeSettings=()=>{try{return JSON.parse(readFileSync(dataFile('ai-settings.json'),'utf8'));}catch{return {};}};
+const claudeEnabled=()=>claudeSettings().claudeEnabled===true;
+const claudeProfile=join(realpathSync(dataRoot),'claude-auth').normalize('NFC');
 const clearClaudeQuota=()=>rmSync(dataFile('claude-quota.json'),{force:true});
 const claudeView=()=>{
   if(!claudeEnabled())return {state:'disabled',remaining:null};
@@ -59,11 +61,15 @@ const claudeUsage=createClaudeUsagePoller({
   enabled:claudeEnabled,
   clearQuota:clearClaudeQuota,
   readQuota:()=>{try{return JSON.parse(readFileSync(dataFile('claude-quota.json'),'utf8'));}catch{return null;}},
-  fetchUsage:async(manual)=>{const {stdout}=await run('/usr/bin/python3',[fileURLToPath(codeFile('claude-weekly-usage.py')),...(manual?['--allow-keychain-ui']:[])],{encoding:'utf8',timeout:75000,maxBuffer:16384});return JSON.parse(stdout);},
+  fetchUsage:async(manual)=>{const {stdout}=await run('/usr/bin/python3',[fileURLToPath(codeFile('claude-weekly-usage.py')),...(manual?['--allow-keychain-ui']:[])],{env:{...process.env,KEYPAD_CLAUDE_CONFIG_DIR:claudeSettings().claudeCredentialSource==='companion'?claudeProfile:''},encoding:'utf8',timeout:75000,maxBuffer:16384});return JSON.parse(stdout);},
   saveQuota:value=>privateAtomic('claude-quota.json',value),
   saveStatus:value=>privateAtomic('claude-usage-status.json',value)
 });
-const claudeLogin=createClaudeLogin({cwd:dataRoot,onSuccess:async()=>{clearClaudeQuota();privateAtomic('ai-settings.json',{claudeEnabled:true});return await claudeUsage.tick(true);}});
+const claudeLogin=createClaudeLogin({cwd:dataRoot,configDir:claudeProfile,onSuccess:async()=>{
+  const {stdout}=await run('/usr/bin/python3',[fileURLToPath(codeFile('claude-weekly-usage.py')),'--connect-profile'],{env:{...process.env,KEYPAD_CLAUDE_CONFIG_DIR:claudeProfile},encoding:'utf8',timeout:75000,maxBuffer:16384});
+  const result=JSON.parse(stdout);if(result.connected!==true)return {state:result.error||'usage_unavailable'};
+  clearClaudeQuota();privateAtomic('ai-settings.json',{...claudeSettings(),claudeEnabled:true,claudeCredentialSource:'companion'});return await claudeUsage.tick(true);
+}});
 async function tick(force=false){
   if(busy||stopping)return;
   busy=true;
@@ -127,9 +133,9 @@ const server=createServer(async(req,res)=>{
       }else if(req.url==='/claude/login/cancel'){
         json({ok:true,login:claudeLogin.cancel()});return;
       }else if(req.url==='/claude/enable'){
-        privateAtomic('ai-settings.json',{claudeEnabled:true});const result=await claudeUsage.tick(true);json({ok:true,...result});return;
+        privateAtomic('ai-settings.json',{...claudeSettings(),claudeEnabled:true});const result=await claudeUsage.tick(true);json({ok:true,...result});return;
       }else if(req.url==='/claude/disable'){
-        claudeLogin.cancel();privateAtomic('ai-settings.json',{claudeEnabled:false});clearClaudeQuota();rmSync(dataFile('claude-usage-status.json'),{force:true});json({ok:true});return;
+        claudeLogin.cancel();privateAtomic('ai-settings.json',{...claudeSettings(),claudeEnabled:false});clearClaudeQuota();rmSync(dataFile('claude-usage-status.json'),{force:true});json({ok:true});return;
       }else if(req.url==='/claude/refresh'){
         const result=await claudeUsage.tick(true);json({ok:true,...result});return;
       }else if(req.url==='/settings'){

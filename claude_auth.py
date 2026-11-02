@@ -5,11 +5,13 @@ No model request, API key, new OAuth scope or plaintext token file is created.
 """
 import contextlib
 import ctypes
+import hashlib
 import json
 import math
 import os
 from pathlib import Path
 import threading
+import unicodedata
 import urllib.error
 import urllib.request
 
@@ -23,6 +25,24 @@ class AuthError(Exception):
         self.code = code
         super().__init__(code)
 
+def credential_directory():
+    value = os.environ.get('KEYPAD_CLAUDE_CONFIG_DIR')
+    return Path(value) if value else Path.home() / '.claude'
+
+def profile_suffix():
+    value = os.environ.get('KEYPAD_CLAUDE_CONFIG_DIR')
+    if not value: raise AuthError('no_authorized_credential')
+    return hashlib.sha256(unicodedata.normalize('NFC', value).encode()).hexdigest()[:8]
+
+def profile_login_service():
+    return 'Claude Code-credentials-' + profile_suffix()
+
+def keychain_service():
+    # The background reader owns its item. Only explicit isolated sign-in reads
+    # the CLI-created bootstrap item; no shared CLI credential is copied.
+    if not os.environ.get('KEYPAD_CLAUDE_CONFIG_DIR'): return 'Claude Code-credentials'
+    return 'Keypad Companion-Claude-credentials-' + profile_suffix()
+
 def keychain_ui(allowed=False):
     # Process-local policy, not an ACL change or an unlock. Applies to reads and
     # refresh writes; background children must fail rather than display a dialog.
@@ -35,7 +55,7 @@ def keychain_ui(allowed=False):
     _keychain_ui_allowed = bool(allowed)
     return sec
 
-def read_keychain(account, allow_ui=False):
+def read_keychain(account, allow_ui=False, service=None):
     sec = keychain_ui(allow_ui)
     cf = ctypes.CDLL('/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation')
     ptr = ctypes.c_void_p
@@ -56,7 +76,7 @@ def read_keychain(account, allow_ui=False):
         owned.append(p); return p
     try:
         items = [('kSecClass', constant('kSecClassGenericPassword')),
-                 ('kSecAttrService', string('Claude Code-credentials')),
+                 ('kSecAttrService', string(service or keychain_service())),
                  ('kSecAttrAccount', string(account)),
                  ('kSecReturnData', ptr.in_dll(cf, 'kCFBooleanTrue').value),
                  ('kSecMatchLimit', constant('kSecMatchLimitOne'))]
@@ -82,7 +102,7 @@ def read_keychain(account, allow_ui=False):
 
 @contextlib.contextmanager
 def refresh_lock(directory=None):
-    directory = Path(directory or Path.home() / '.claude').resolve()
+    directory = Path(directory or credential_directory()).resolve()
     if not directory.is_dir():
         raise AuthError('refresh_unavailable')
     locks = [directory / '.oauth_refresh.lock', Path(str(directory) + '.lock')]
@@ -120,6 +140,25 @@ def refresh_lock(directory=None):
             except OSError: pass  # Never remove another process's lock or contents.
 
 def update_keychain(account, document):
+    return _write_keychain(account, document)
+
+def save_profile_keychain(account, document):
+    if not os.environ.get('KEYPAD_CLAUDE_CONFIG_DIR'): raise AuthError('no_authorized_credential')
+    return _write_keychain(account, document, create=True)
+
+def connect_profile(account):
+    # Called only by the explicit login flow, after an independent official
+    # OAuth login. Existing shared CLI credentials/ACLs are never read or changed.
+    document = read_keychain(account, allow_ui=True, service=profile_login_service())
+    token = (document or {}).get('claudeAiOauth', {})
+    if not isinstance(token, dict) or token.get('subscriptionType') != 'team':
+        raise AuthError('team_account_required')
+    if not all(isinstance(token.get(k), str) and token[k] for k in ['accessToken','refreshToken']):
+        raise AuthError('no_authorized_credential')
+    with refresh_lock():
+        save_profile_keychain(account, {'claudeAiOauth':token})
+
+def _write_keychain(account, document, create=False):
     # SecItemUpdate avoids putting credential JSON into process arguments/stdin.
     cf = ctypes.CDLL('/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation')
     sec = keychain_ui(_keychain_ui_allowed)
@@ -143,12 +182,18 @@ def update_keychain(account, document):
             ctypes.addressof(ctypes.c_byte.in_dll(cf, 'kCFTypeDictionaryValueCallBacks')))
         owned.append(p); return p
     try:
-        query = dictionary([('kSecClass', constant('kSecClassGenericPassword')),
-                            ('kSecAttrService', string('Claude Code-credentials')),
-                            ('kSecAttrAccount', string(account))])
+        selector = [('kSecClass', constant('kSecClassGenericPassword')),
+                    ('kSecAttrService', string(keychain_service())),
+                    ('kSecAttrAccount', string(account))]
+        query = dictionary(selector)
         data = json.dumps(document, separators=(',', ':')).encode()
         buffer = ctypes.create_string_buffer(data)
         value = cf.CFDataCreate(None, buffer, len(data)); owned.append(value)
+        if create:
+            sec.SecItemAdd.argtypes = [ptr, ptr]; sec.SecItemAdd.restype = ctypes.c_int32
+            status = sec.SecItemAdd(dictionary(selector + [('kSecValueData', value)]), None)
+            if status == 0: return
+            if status != -25299: raise AuthError('keychain_unavailable')
         changes = dictionary([('kSecValueData', value)])
         if sec.SecItemUpdate(query, changes) != 0: raise AuthError('keychain_unavailable')
     finally:
