@@ -23,6 +23,7 @@ internal static partial class MacDashboard
     [DllImport(ObjC,EntryPoint="objc_msgSend")] private static extern IntPtr SendP(IntPtr receiver,IntPtr selector,IntPtr arg);
     [DllImport(ObjC,EntryPoint="objc_msgSend")] private static extern IntPtr SendPP(IntPtr receiver,IntPtr selector,IntPtr arg1,IntPtr arg2);
     [DllImport(ObjC,EntryPoint="objc_msgSend")] private static extern IntPtr SendN(IntPtr receiver,IntPtr selector,nint arg);
+    [DllImport(ObjC,EntryPoint="objc_msgSend")] private static extern void SendBoolP(IntPtr receiver,IntPtr selector,[MarshalAs(UnmanagedType.I1)] bool value,IntPtr key);
     [DllImport(ObjC)] private static extern IntPtr objc_autoreleasePoolPush();
     [DllImport(ObjC)] private static extern void objc_autoreleasePoolPop(IntPtr pool);
     [DllImport(CF)] private static extern void CFRelease(IntPtr value);
@@ -388,10 +389,23 @@ internal static partial class MacDashboard
         if(location.Length>0)roots.Insert(0,location.StartsWith("~/")?Path.Combine(home,location[2..]):location);
         return roots.Distinct().Where(Directory.Exists).SelectMany(root=>Directory.EnumerateFiles(root)).Where(file=>new[]{".png",".jpg",".jpeg",".heic",".mov",".mp4"}.Contains(Path.GetExtension(file).ToLowerInvariant())&&new[]{"screenshot","screen shot","screen recording","знімок екрана","запис екрана","снимок экрана","запись экрана"}.Any(Path.GetFileName(file).ToLowerInvariant().Contains)).OrderByDescending(File.GetLastWriteTimeUtc).FirstOrDefault();
     }
+    internal static bool PrepareCapturePanel(string preferencesDomain="com.apple.screencapture")
+    {
+        using var s=new Scope();
+        var defaults=SendP(Get(Class("NSUserDefaults"),"alloc"),Sel("initWithSuiteName:"),s.Str(preferencesDomain));
+        if(defaults==IntPtr.Zero)return false;
+        try{
+            // macOS 27 remembers the Siri/Visual Intelligence capture toggle.
+            // Reset only that mode before opening the normal capture toolbar.
+            var key=s.Str("visual-intelligence-active");
+            SendBoolP(defaults,Sel("setBool:forKey:"),false,key);
+            return Get(defaults,"synchronize")!=IntPtr.Zero&&SendP(defaults,Sel("boolForKey:"),key)==IntPtr.Zero;
+        }finally{Get(defaults,"release");}
+    }
     internal static string Execute(string action,CancellationToken cancellation=default)
     {
         using var s=new Scope();if(AXIsProcessTrusted()==0)return "Потрібен доступ LogiPluginService до Accessibility";
-        if(action=="capture"){var stop=StopRecording(s);if(stop!=IntPtr.Zero)return s.Press(stop)?"Запис зупинено":"Не вдалося зупинити запис";var start=new ProcessStartInfo("/usr/bin/open"){UseShellExecute=false};start.ArgumentList.Add("-a");start.ArgumentList.Add("/System/Applications/Utilities/Screenshot.app");Process.Start(start)?.Dispose();return "Панель знімка / запису";}
+        if(action=="capture"){var stop=StopRecording(s);if(stop!=IntPtr.Zero)return s.Press(stop)?"Запис зупинено":"Не вдалося зупинити запис";if(!PrepareCapturePanel())return "Не вдалося вимкнути Siri для знімка";var start=new ProcessStartInfo("/usr/bin/open"){UseShellExecute=false};start.ArgumentList.Add("-a");start.ArgumentList.Add("/System/Applications/Utilities/Screenshot.app");Process.Start(start)?.Dispose();return "Панель знімка / запису";}
         if(action=="context"){Key(21,Cmd|Shift|Ctrl);return "Обери область · знімок буде в буфері";}
         if(action=="last"){var file=LastCapture(s);if(file==null)return "Збережених знімків або записів не знайдено";var url=SendP(Class("NSURL"),Sel("fileURLWithPath:"),s.Str(file));return SendP(Workspace(),Sel("openURL:"),url)!=IntPtr.Zero?"Останній знімок відкрито":"Не вдалося відкрити знімок";}
         var app=Current();if(!Active(app))return "Повернись у робочий застосунок";

@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Loupedeck.MotorControlsPlugin;
+CapturePreferencesTests.Run();
 SessionLogCursorTests.Run();
 var safetyNow=DateTimeOffset.UtcNow;
 Check(RestartSafetyResponder.ValidRequest(new string('a',32),safetyNow,safetyNow),"Fresh safety request rejected");

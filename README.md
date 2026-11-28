@@ -69,6 +69,10 @@ The usage endpoint is internal to Anthropic and may change. Other subscription p
 
 **Keypad button integration:** the companion Logitech plugin source is included in [`plugin/`](plugin/README.md). It adds fixed GPT, Claude, Caffeinate, and capture buttons, with contextual controls for PrusaSlicer, Xcode, browsers, Slack, Google Meet, and Zoom. The background helper supplies brightness, duration settings, and sanitized Claude usage. Installing the helper alone does not assign the Keypad buttons; see the plugin build and installation instructions.
 
+## Releases
+
+[Version 1.2.1](docs/releases/v1.2.1.md) keeps the Capture / record button in ordinary screenshot mode with Siri / Visual Intelligence off. The macOS release archive includes a prebuilt plugin.
+
 ## Install
 
 Requirements: macOS, a connected MX Keypad, running **Logi Options+** background components, **Node.js 20+**, Python 3, and Xcode Command Line Tools with the Swift compiler.
