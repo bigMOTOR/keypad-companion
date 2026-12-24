@@ -39,7 +39,7 @@ Brightness is interpolated between points. The installation defaults are:
 
 After a display brightness change, the helper waits for **3 seconds without another change**, then jumps directly to the new Keypad brightness. Moving the slider again restarts the wait. The display is checked every 5 seconds, and every second while a change settles, so the usual response takes 3–9 seconds. The delay is configurable from 0 to 10 seconds.
 
-Changing brightness manually in Logitech pauses synchronization for one hour. Click **Автоматично** (Automatic) to resume immediately.
+Changing brightness manually in Logitech pauses synchronization for one hour. When Logitech restores the value it already had, for example after reconnecting the keypad, synchronization continues. Click **Автоматично** (Automatic) to resume immediately.
 
 ## Caffeinate settings
 
@@ -109,7 +109,7 @@ The settings server listens only on `127.0.0.1`. Requests that change settings r
 
 - Reads the main display brightness. Tested on a MacBook Pro's built-in display; external displays have not been verified.
 - Waits for reconnection when the display is asleep or Logitech is unavailable.
-- Uses Logitech's internal local interface and macOS DisplayServices. Logitech or macOS updates may require changes.
+- Uses the HID++ protocol of the USB-connected MX Keypad and macOS DisplayServices. The brightness slider in Logi Options+ keeps its own value and does not follow these changes. Logitech or macOS updates may require changes.
 - This is an independent project, not an official Logitech application.
 
 ## Uninstall
@@ -129,13 +129,13 @@ node --test test/*.test.mjs
 python3 -m unittest discover -s test -p '*_test.py'
 ```
 
-`helper.mjs` coordinates brightness and the settings panel. `brightness.mjs` validates and interpolates the curve; `logi-client.mjs` talks to Logitech; `display-brightness.py` reads the display brightness in one long-lived process managed by `display-reader.mjs`. For legacy shared logins only, compatibility with early Companion sign-ins that omitted `USER` means the usage reader considers the current macOS account and the legacy `unknown` account under the exact `Claude Code-credentials` service, selecting the valid Team token with the latest expiry only when neither record is blocked. If either record cannot be read, its Keychain error takes precedence: the reader does not use or renew another login, whose identity and freshness may differ. An absent record still permits legacy fallback. New sign-ins explicitly pass the macOS username.
+`helper.mjs` coordinates brightness and the settings panel. `brightness.mjs` validates and interpolates the curve; `logi-client.mjs` reads and sets the keypad brightness over USB through `keypad-brightness.swift`; `display-brightness.py` reads the display brightness in one long-lived process managed by `display-reader.mjs`. For legacy shared logins only, compatibility with early Companion sign-ins that omitted `USER` means the usage reader considers the current macOS account and the legacy `unknown` account under the exact `Claude Code-credentials` service, selecting the valid Team token with the latest expiry only when neither record is blocked. If either record cannot be read, its Keychain error takes precedence: the reader does not use or renew another login, whose identity and freshness may differ. An absent record still permits legacy fallback. New sign-ins explicitly pass the macOS username.
 
 The plugin reads private `caffeine-settings.json` (`durationMinutes`, integer minutes) and `claude-quota.json` (`remaining`, integer percentage; `resetsAt`, Unix seconds; `updatedAt`, ISO UTC). Both live in `~/Library/Application Support/KeypadBrightness`; quota is removed after a confirmed authorization/access failure or disabling checks. Temporary failures mark the last value with `stale: true`; it remains visibly stale for up to 30 minutes or until reset, whichever comes first. A successful check replaces it with fresh data. No credential is included.
 
 The Claude modules delegate official sign-in and check and sanitize usage, and `caffeine.mjs` validates the saved duration.
 
-`lib/ws` includes the WebSocket library `ws` and its license. The repository contains source code and installation defaults; current runtime state and logs are excluded from Git.
+The repository contains source code and installation defaults; current runtime state and logs are excluded from Git.
 
 ## Logitech service monitoring
 

@@ -1,4 +1,4 @@
-import {LogiBrightnessClient} from './logi-client.mjs';
+import {createKeypadClient,logitechStoredBrightness,isManualBrightness} from './logi-client.mjs';
 import {defaultPoints,validatePoints,mapBrightness} from './brightness.mjs';
 import {createBrightnessCache} from './brightness-cache.mjs';
 import {createDisplayReader} from './display-reader.mjs';
@@ -25,7 +25,7 @@ const atomic=(name,data)=>{writeFileSync(dataFile(name+'.tmp'),JSON.stringify(da
 const defaults={enabled:true,points:defaultPoints,pollSeconds:1,settleSeconds:3,manualOverrideMinutes:60};
 let config={...defaults,...JSON.parse(readFileSync(dataFile('config.json'),'utf8'))};
 const loadConfig=()=>{config={...defaults,...JSON.parse(readFileSync(dataFile('config.json'),'utf8'))};config.points=validatePoints(config.points);if(!Number.isFinite(config.settleSeconds)||config.settleSeconds<0||config.settleSeconds>10)throw new Error('Некоректна затримка.');};
-let client=null,lastApplied=null,pauseUntil=0,manualDimUntil=0,busy=false,stopping=false,lastScreen=null,settlingUntil=0;
+let applied=null,logitechStored=null,pauseUntil=0,manualDimUntil=0,busy=false,stopping=false,lastScreen=null,settlingUntil=0;
 try{const state=JSON.parse(readFileSync(dataFile('override.json'),'utf8'));pauseUntil=state.pauseUntil||0;manualDimUntil=state.manualDimUntil||0;}catch{}
 const saveOverride=()=>atomic('override.json',{pauseUntil,manualDimUntil});
 let status={mode:'starting',mac:null,keypad:null,target:null,error:null};
@@ -44,6 +44,7 @@ const claudeView=()=>{
 const view=()=>({...status,points:config.points,minimum:Math.min(...config.points.map(p=>p.keypad)),maximum:Math.max(...config.points.map(p=>p.keypad)),settleSeconds:config.settleSeconds,settling:Date.now()<settlingUntil&&status.mode==='auto',pausedUntil:pauseUntil||null,caffeineMinutes:caffeineMinutes(),logitech:{...logitechMonitor.view(),restart:logitechRestarter.view(),auto:logitechAuto.view()},claude:{...claudeView(),login:claudeLogin.view()}});
 const publish=()=>atomic('status.json',{...view(),updatedAt:new Date().toISOString()});
 const run=promisify(execFile);
+const client=createKeypadClient({executable:fileURLToPath(codeFile('keypad-brightness'))});
 const brightnessCache=createBrightnessCache();
 const displayReader=createDisplayReader({script:fileURLToPath(codeFile('display-brightness.py'))});
 const screenReadMs=5000;let nextScreenRead=0;
@@ -51,7 +52,7 @@ let observedScreen=null;
 const privateAtomic=(name,value)=>{writeFileSync(dataFile(name+'.tmp'),JSON.stringify(value),{mode:0o600});renameSync(dataFile(name+'.tmp'),dataFile(name));};
 let logitechAuto;
 const logitechMonitor=createLogitechMonitor({save:value=>privateAtomic('logitech-health.json',value),onCheck:(sample,started)=>logitechAuto?.consider(sample,started)});
-const logitechRestarter=createLogitechRestarter({onSuccess:async(options={})=>{client?.close();client=null;lastApplied=null;brightnessCache.reset();logitechMonitor.reset();if(options.automatic!==true)logitechAuto?.manualRestarted();}});
+const logitechRestarter=createLogitechRestarter({onSuccess:async(options={})=>{applied=null;brightnessCache.reset();logitechMonitor.reset();if(options.automatic!==true)logitechAuto?.manualRestarted();}});
 logitechAuto=createLogitechAutoRestart({
   enabled:()=>config.logitechAutomaticRestart!==false,
   guard:sample=>requestRestartSafety(dataRoot,sample),
@@ -80,10 +81,9 @@ async function tick(force=false){
     loadConfig();
     const display=await displayReader.read();
     status.mac=display.available?Math.round(display.brightness*100):null;
-    if(!client||client.ws.readyState!==1){client?.close();client=await LogiBrightnessClient.connect();lastApplied=null;brightnessCache.reset();}
     const screenChanged=status.mac!==observedScreen;observedScreen=status.mac;
     const current=await brightnessCache.read(()=>client.read(),force||screenChanged);status.keypad=current;
-    if(lastApplied!==null&&current!==lastApplied&&config.enabled){pauseUntil=Date.now()+config.manualOverrideMinutes*60000;manualDimUntil=0;lastApplied=null;saveOverride();}
+    if(isManualBrightness({current,applied,stored:logitechStored})&&config.enabled){pauseUntil=Date.now()+config.manualOverrideMinutes*60000;manualDimUntil=0;applied=null;saveOverride();}
     if(!config.enabled){status.mode='paused';status.target=null;status.error=null;publish();return;}
     if(Date.now()<pauseUntil){status.mode='manual';status.target=null;status.error=null;publish();return;}
     if(!display.available){status.mode=display.asleep?'screen-asleep':'screen-unavailable';status.target=null;status.error=null;publish();return;}
@@ -94,14 +94,17 @@ async function tick(force=false){
     if(force||dim||Date.now()>=settlingUntil){
       if(target!==current){
         const actual=await brightnessCache.read(()=>client.read(),true);
-        if(lastApplied!==null&&actual!==lastApplied&&config.enabled){pauseUntil=Date.now()+config.manualOverrideMinutes*60000;manualDimUntil=0;lastApplied=null;saveOverride();status.keypad=actual;status.mode='manual';status.target=null;status.error=null;publish();return;}
-        status.keypad=actual===target?actual:brightnessCache.update(await client.set(target));
+        if(isManualBrightness({current:actual,applied,stored:logitechStored})&&config.enabled){pauseUntil=Date.now()+config.manualOverrideMinutes*60000;manualDimUntil=0;applied=null;saveOverride();status.keypad=actual;status.mode='manual';status.target=null;status.error=null;publish();return;}
+        // Until the write is confirmed the keypad may hold either value.
+        if(actual!==target){logitechStored=logitechStoredBrightness()??logitechStored;applied=[actual,target];brightnessCache.update(await client.set(target));}
+        status.keypad=target;
       }
-      lastApplied=status.keypad;
+      if(applied===null)logitechStored=logitechStoredBrightness()??logitechStored;
+      applied=[target];
       if(force)settlingUntil=0;
     }
     status.error=null;publish();
-  }catch(error){status.mode='waiting';status.error=error.message;publish();client?.close();client=null;brightnessCache.reset();}
+  }catch(error){status.mode='waiting';status.error=error.message;publish();brightnessCache.reset();}
   finally{busy=false;}
 }
 // Read the screen every few seconds; follow it each second only while a change settles.
@@ -150,7 +153,7 @@ const server=createServer(async(req,res)=>{
       }else{
         if(!['auto','pause','dim'].includes(input.action))throw new Error('Невідомий режим.');
         while(busy)await new Promise(r=>setTimeout(r,25));
-        loadConfig();pauseUntil=0;manualDimUntil=0;lastApplied=null;
+        loadConfig();pauseUntil=0;manualDimUntil=0;applied=null;
         config.enabled=input.action!=='pause';
         if(input.action==='dim'){const morning=new Date();morning.setHours(8,0,0,0);if(morning.getTime()<=Date.now())morning.setDate(morning.getDate()+1);manualDimUntil=morning.getTime();}
         atomic('config.json',config);saveOverride();
@@ -162,6 +165,6 @@ const server=createServer(async(req,res)=>{
 });
 server.on('error',e=>{console.error('Settings panel:',e.message);});
 server.listen(57973,'127.0.0.1');
-process.on('SIGTERM',()=>{stopping=true;claudeLogin.stop();claudeUsage.stop();displayReader.stop();client?.close();server.close();process.exit(0);});
-process.on('SIGINT',()=>{stopping=true;claudeLogin.stop();claudeUsage.stop();displayReader.stop();client?.close();server.close();process.exit(0);});
+process.on('SIGTERM',()=>{stopping=true;claudeLogin.stop();claudeUsage.stop();displayReader.stop();server.close();process.exit(0);});
+process.on('SIGINT',()=>{stopping=true;claudeLogin.stop();claudeUsage.stop();displayReader.stop();server.close();process.exit(0);});
 publish();void tick();void claudeUsage.tick();void logitechMonitor.tick();setInterval(()=>{brightnessTick();void claudeUsage.tick();void logitechMonitor.tick();},1000);
