@@ -37,7 +37,7 @@ Brightness is interpolated between points. The installation defaults are:
 | 75% | 31% |
 | 100% | 40% |
 
-After a display brightness change, the helper waits for **3 seconds without another change**, then jumps directly to the new Keypad brightness. Moving the slider again restarts the wait. The display is checked once per second, so the usual response takes 3–4 seconds. The delay is configurable from 0 to 10 seconds.
+After a display brightness change, the helper waits for **3 seconds without another change**, then jumps directly to the new Keypad brightness. Moving the slider again restarts the wait. The display is checked every 5 seconds, and every second while a change settles, so the usual response takes 3–9 seconds. The delay is configurable from 0 to 10 seconds.
 
 Changing brightness manually in Logitech pauses synchronization for one hour. Click **Автоматично** (Automatic) to resume immediately.
 
@@ -129,7 +129,7 @@ node --test test/*.test.mjs
 python3 -m unittest discover -s test -p '*_test.py'
 ```
 
-`helper.mjs` coordinates brightness and the settings panel. `brightness.mjs` validates and interpolates the curve; `logi-client.mjs` talks to Logitech; `display-brightness.py` reads the display brightness. For legacy shared logins only, compatibility with early Companion sign-ins that omitted `USER` means the usage reader considers the current macOS account and the legacy `unknown` account under the exact `Claude Code-credentials` service, selecting the valid Team token with the latest expiry only when neither record is blocked. If either record cannot be read, its Keychain error takes precedence: the reader does not use or renew another login, whose identity and freshness may differ. An absent record still permits legacy fallback. New sign-ins explicitly pass the macOS username.
+`helper.mjs` coordinates brightness and the settings panel. `brightness.mjs` validates and interpolates the curve; `logi-client.mjs` talks to Logitech; `display-brightness.py` reads the display brightness in one long-lived process managed by `display-reader.mjs`. For legacy shared logins only, compatibility with early Companion sign-ins that omitted `USER` means the usage reader considers the current macOS account and the legacy `unknown` account under the exact `Claude Code-credentials` service, selecting the valid Team token with the latest expiry only when neither record is blocked. If either record cannot be read, its Keychain error takes precedence: the reader does not use or renew another login, whose identity and freshness may differ. An absent record still permits legacy fallback. New sign-ins explicitly pass the macOS username.
 
 The plugin reads private `caffeine-settings.json` (`durationMinutes`, integer minutes) and `claude-quota.json` (`remaining`, integer percentage; `resetsAt`, Unix seconds; `updatedAt`, ISO UTC). Both live in `~/Library/Application Support/KeypadBrightness`; quota is removed after a confirmed authorization/access failure or disabling checks. Temporary failures mark the last value with `stale: true`; it remains visibly stale for up to 30 minutes or until reset, whichever comes first. A successful check replaces it with fresh data. No credential is included.
 
@@ -163,4 +163,4 @@ For a separate Companion sign-in, rotated tokens update only the Companion-owned
 
 The plugin uses macOS workspace/window notifications and local file notifications, with a one-minute recovery check for contextual layout, call states, recording detection and PrusaSlicer. Actions validate fresh state before execution. If an application does not send a supported Accessibility notification, direct UI changes can take up to one minute to appear. The recording counter advances locally; Caffeinate refreshes only at displayed minute/progress boundaries or process exit. See [plugin scheduling](plugin/README.md#update-scheduling) for the remaining in-memory Claude registry checks.
 
-Mac screen brightness is still sampled once per second. Idle Logitech device-setting reads are cached for one minute; screen brightness changes, explicit actions and writes force fresh verification. This adds no service or permission and does not change the brightness mapping or configured settle delay.
+Mac screen brightness is sampled every 5 seconds, and every second while a change settles. One reader process stays running: starting a new one per sample leaks a WindowServer Mach port each time and eventually makes macOS end the login session. Idle Logitech device-setting reads are cached for one minute; screen brightness changes, explicit actions and writes force fresh verification. This adds no service or permission and does not change the brightness mapping or configured settle delay.

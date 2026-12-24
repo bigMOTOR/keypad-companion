@@ -1,6 +1,7 @@
 import {LogiBrightnessClient} from './logi-client.mjs';
 import {defaultPoints,validatePoints,mapBrightness} from './brightness.mjs';
 import {createBrightnessCache} from './brightness-cache.mjs';
+import {createDisplayReader} from './display-reader.mjs';
 import {createClaudeUsagePoller,claudeUsageView} from './claude-usage.mjs';
 import {defaultCaffeineMinutes,validateCaffeineMinutes} from './caffeine.mjs';
 import {createLogitechMonitor} from './logitech-monitor.mjs';
@@ -44,6 +45,8 @@ const view=()=>({...status,points:config.points,minimum:Math.min(...config.point
 const publish=()=>atomic('status.json',{...view(),updatedAt:new Date().toISOString()});
 const run=promisify(execFile);
 const brightnessCache=createBrightnessCache();
+const displayReader=createDisplayReader({script:fileURLToPath(codeFile('display-brightness.py'))});
+const screenReadMs=5000;let nextScreenRead=0;
 let observedScreen=null;
 const privateAtomic=(name,value)=>{writeFileSync(dataFile(name+'.tmp'),JSON.stringify(value),{mode:0o600});renameSync(dataFile(name+'.tmp'),dataFile(name));};
 let logitechAuto;
@@ -72,11 +75,10 @@ const claudeLogin=createClaudeLogin({cwd:dataRoot,configDir:claudeProfile,onSucc
 }});
 async function tick(force=false){
   if(busy||stopping)return;
-  busy=true;
+  busy=true;nextScreenRead=performance.now()+screenReadMs;
   try{
     loadConfig();
-    const {stdout}=await run('/usr/bin/python3',[fileURLToPath(codeFile('display-brightness.py'))],{encoding:'utf8',timeout:3000});
-    const display=JSON.parse(stdout);
+    const display=await displayReader.read();
     status.mac=display.available?Math.round(display.brightness*100):null;
     if(!client||client.ws.readyState!==1){client?.close();client=await LogiBrightnessClient.connect();lastApplied=null;brightnessCache.reset();}
     const screenChanged=status.mac!==observedScreen;observedScreen=status.mac;
@@ -102,6 +104,8 @@ async function tick(force=false){
   }catch(error){status.mode='waiting';status.error=error.message;publish();client?.close();client=null;brightnessCache.reset();}
   finally{busy=false;}
 }
+// Read the screen every few seconds; follow it each second only while a change settles.
+const brightnessTick=()=>{if(performance.now()>=nextScreenRead||Date.now()<settlingUntil+2000)void tick();};
 const csrf=randomBytes(24).toString('hex');
 const origin='http://127.0.0.1:57973';
 const server=createServer(async(req,res)=>{
@@ -158,6 +162,6 @@ const server=createServer(async(req,res)=>{
 });
 server.on('error',e=>{console.error('Settings panel:',e.message);});
 server.listen(57973,'127.0.0.1');
-process.on('SIGTERM',()=>{stopping=true;claudeLogin.stop();claudeUsage.stop();client?.close();server.close();process.exit(0);});
-process.on('SIGINT',()=>{stopping=true;claudeLogin.stop();claudeUsage.stop();client?.close();server.close();process.exit(0);});
-publish();void tick();void claudeUsage.tick();void logitechMonitor.tick();setInterval(()=>{void tick();void claudeUsage.tick();void logitechMonitor.tick();},1000);
+process.on('SIGTERM',()=>{stopping=true;claudeLogin.stop();claudeUsage.stop();displayReader.stop();client?.close();server.close();process.exit(0);});
+process.on('SIGINT',()=>{stopping=true;claudeLogin.stop();claudeUsage.stop();displayReader.stop();client?.close();server.close();process.exit(0);});
+publish();void tick();void claudeUsage.tick();void logitechMonitor.tick();setInterval(()=>{brightnessTick();void claudeUsage.tick();void logitechMonitor.tick();},1000);
